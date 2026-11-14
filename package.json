@@ -1,0 +1,1 @@
+{"description":"Token Radar — pre-token protocols ranked by implied launch value, from a sealed DefiLlama snapshot","engines":{"node":">=22"},"license":"MIT","name":"token-radar","private":true,"scripts":{"start":"node main.ts","test":"node test/check.test.mjs"},"type":"module","version":"1.0.0"}

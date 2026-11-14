@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token Radar — which protocols would be worth most if they launched a token</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <div class="mark" aria-hidden="true">◉</div>
+    <div>
+      <h1>TOKEN RADAR</h1>
+      <p class="sub">Pre-token protocols, ranked by what a launch would be worth.</p>
+    </div>
+  </div>
+  <div class="meta" id="meta"></div>
+</header>
+
+<main>
+  <section class="lede">
+    <p id="lede-text"></p>
+    <div class="cards" id="fact-cards"></div>
+  </section>
+
+  <section class="top5" id="top5" aria-label="Top 5 by implied launch value"></section>
+
+  <section class="controls" aria-label="Filter and sort the board">
+    <label>Search <input id="q" type="search" placeholder="protocol name or slug" autocomplete="off"></label>
+    <label>Category <select id="category"><option value="">All categories</option></select></label>
+    <label>Chain <select id="chain"><option value="">All chains</option></select></label>
+    <label>Tier <select id="tier">
+      <option value="all">All rows</option>
+      <option value="watchlist">Watchlist only</option>
+      <option value="early">Early rows only</option>
+    </select></label>
+    <label>Sort <select id="sort">
+      <option value="implied">Implied value ↓</option>
+      <option value="tvl">TVL ↓</option>
+      <option value="growth">7-day growth ↓</option>
+      <option value="age">Age ↑</option>
+    </select></label>
+    <span class="count" id="count"></span>
+  </section>
+
+  <section class="board-wrap">
+    <table class="board" id="board">
+      <thead><tr>
+        <th class="num">#</th><th>Protocol</th><th>Category</th><th>Chains</th>
+        <th class="num">TVL</th><th class="num">7d</th><th class="num">Multiple</th>
+        <th>Conf.</th><th>Tier</th><th class="num">Implied value</th>
+      </tr></thead>
+      <tbody id="board-body"></tbody>
+    </table>
+    <p class="empty" id="empty" hidden>No protocol matches these filters.</p>
+  </section>
+
+  <section class="method" id="method">
+    <h2>How the ranking works</h2>
+    <p>Every implied value is an estimate, computed from the snapshot alone — never from a
+    hand-written list of names. <strong>Implied value = TVL × multiple × growth × maturity.</strong></p>
+    <ul>
+      <li><strong>Multiple</strong> — the category's median market-cap-to-TVL ratio over live, non-CEX
+        protocols in the same category (winsorized at the 5th and 95th percentiles). Needs at least
+        3 comparables; with fewer, the global median of 0.246 is used and the row is marked low confidence.</li>
+      <li><strong>Growth</strong> — the protocol's 7-day TVL change, clamped to −60%…+120%, moves the
+        value by half that percentage (1 + change × 0.5).</li>
+      <li><strong>Maturity</strong> — 0.6 + age/1095 × 0.4, so a three-year-old protocol counts fully and a
+        brand-new one counts 60%. Unknown listing date counts as 365 days.</li>
+      <li><strong>Pre-token means</strong> the snapshot records no market cap, no CoinGecko id and no
+        symbol. Wrapped, staked and bridge products of a protocol that already trades are excluded,
+        as are CEXes and versioned names — they are not new launches.</li>
+      <li><strong>Farm plans</strong> are derived from each protocol's category, chains and TVL. They are
+        steps to build a position that would qualify if a launch ever happened. Nothing here promises
+        a token, and no step asks for payment to claim one.</li>
+    </ul>
+    <p class="fine">Snapshot: DefiLlama protocols, <span id="method-asof"></span>. Floor $50,000,000 TVL.
+    Values are estimates in USD; a launch may never happen, and a real launch may price very differently.</p>
+  </section>
+
+  <section class="live">
+    <h2>Already has a token — set aside</h2>
+    <p class="fine">These protocols are live-token comparables, not launch candidates. The top 25 by market cap:</p>
+    <table class="board live-table" id="live-table">
+      <thead><tr><th>Protocol</th><th>Category</th><th class="num">TVL</th><th class="num">Market cap</th><th class="num">Mcap / TVL</th></tr></thead>
+      <tbody id="live-body"></tbody>
+    </table>
+  </section>
+</main>
+
+<footer>
+  <p>Token Radar — built from a sealed DefiLlama snapshot. Estimates only; not investment advice.
+  No token price or launch is claimed here. Dashboard source under 64 KB, no network, no trackers.</p>
+</footer>
+
+<dialog id="detail" aria-label="Protocol detail">
+  <div class="dlg-head">
+    <h2 id="d-name"></h2>
+    <button id="d-close" aria-label="Close detail">✕</button>
+  </div>
+  <div id="d-body"></div>
+</dialog>
+
+<script src="../data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
