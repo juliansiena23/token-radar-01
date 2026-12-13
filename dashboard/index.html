@@ -50,7 +50,7 @@
       <thead><tr>
         <th class="num">#</th><th>Protocol</th><th>Category</th><th>Chains</th>
         <th class="num">TVL</th><th class="num">7d</th><th class="num">Multiple</th>
-        <th>Conf.</th><th>Tier</th><th class="num">Implied value</th>
+        <th>Conf.</th><th>Tier</th><th class="num">90d farm</th><th class="num">Implied (range)</th>
       </tr></thead>
       <tbody id="board-body"></tbody>
     </table>
@@ -62,9 +62,13 @@
     <p>Every implied value is an estimate, computed from the snapshot alone — never from a
     hand-written list of names. <strong>Implied value = TVL × multiple × growth × maturity.</strong></p>
     <ul>
-      <li><strong>Multiple</strong> — the category's median market-cap-to-TVL ratio over live, non-CEX
-        protocols in the same category (winsorized at the 5th and 95th percentiles). Needs at least
-        3 comparables; with fewer, the global median of 0.246 is used and the row is marked low confidence.</li>
+      <li><strong>Multiple, size-aware</strong> — market cap grows slower than TVL: across the live-token
+        comparables, log market cap rises with log TVL at a pooled within-category slope of
+        <span id="method-slope"></span>, so a flat mcap/TVL multiple would overvalue big protocols.
+        Each category gets a multiple at $100M of TVL from a log-log fit with that shared slope,
+        shrunk toward the global multiple by n/(n+3) so one comparable cannot set an extreme.
+        A row's multiple is its category multiple scaled by (TVL/$100M)<sup>slope−1</sup>.
+        Confidence is high with 5+ comparables, medium with 3–4, low below that.</li>
       <li><strong>Growth</strong> — the protocol's 7-day TVL change, clamped to −60%…+120%, moves the
         value by half that percentage (1 + change × 0.5).</li>
       <li><strong>Maturity</strong> — 0.6 + age/1095 × 0.4, so a three-year-old protocol counts fully and a
@@ -72,12 +76,18 @@
       <li><strong>Pre-token means</strong> the snapshot records no market cap, no CoinGecko id and no
         symbol. Wrapped, staked and bridge products of a protocol that already trades are excluded,
         as are CEXes and versioned names — they are not new launches.</li>
-      <li><strong>Farm plans</strong> are derived from each protocol's category, chains and TVL. They are
+      <li><strong>Farm plans</strong> are derived from each protocol's category, chains and TVL, and each
+        row prices the whole plan: capital tied up plus gas, summed over 90 days. They are
         steps to build a position that would qualify if a launch ever happened. Nothing here promises
         a token, and no step asks for payment to claim one.</li>
     </ul>
+    <h3>Validated held-out, on this snapshot</h3>
+    <p id="validation-text"></p>
+    <div class="cards" id="validation-cards"></div>
     <p class="fine">Snapshot: DefiLlama protocols, <span id="method-asof"></span>. Floor $50,000,000 TVL.
-    Values are estimates in USD; a launch may never happen, and a real launch may price very differently.</p>
+    Values are estimates in USD; a launch may never happen, and a real launch may price very differently.
+    The range beside each value is the held-out residual spread — the honest number is the range,
+    not the point estimate.</p>
   </section>
 
   <section class="live">

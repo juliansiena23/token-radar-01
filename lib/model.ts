@@ -1,4 +1,4 @@
-// Token Radar's model, radar-2: comparables, not a flat multiple.
+// Token Radar's model, radar-3: size-aware comparables, validated held-out.
 //
 // One sealed snapshot in, one ranked board out. The board covers every slug in the
 // snapshot's watchlist (the floor, never the ceiling) and adds the pre-token
@@ -9,15 +9,28 @@
 // so a row on the board is a protocol that could still launch a token of its own.
 //
 // Implied value is priced off the market that already trades, from the snapshot
-// alone. For each category, the multiple is the median market-cap-to-TVL ratio of
-// the live-token protocols in that category (winsorized at the 5th/95th
-// percentile, so one outlier cannot set it). A category with fewer than three
-// live protocols falls back to the global median across all live non-exchange
-// protocols, and the row says so: confidence is high with five or more comps,
-// medium with three or four, low on the global fallback. No protocol name is
-// ever special-cased; the same function scores every row.
+// alone. Market cap does not scale one-for-one with TVL: across the live-token
+// comparables, log market cap rises with log TVL at a pooled within-category
+// slope of about 0.67, so a flat mcap/TVL multiple overvalues big protocols and
+// undervalues small ones. Radar-3 therefore fits, per category, a log-log line
+// with that one shared slope: each category gets an intercept (its multiple at
+// $100M of TVL), shrunk toward the global intercept by n/(n+3) so a category
+// with one comparable cannot set an extreme multiple. A row's multiple is the
+// category multiple at $100M, scaled by (TVL/$100M)^(slope-1). Confidence is
+// high with five or more comparables, medium with three or four, low below
+// that. No protocol name is ever special-cased; the same function scores
+// every row.
 //
-//   multiple     = category median mcap/TVL (n >= 3), else the global median (0.246)
+// The model is validated on the snapshot itself, held out: every live-token
+// comparable is predicted by the same formula fitted without it
+// (leave-one-out), and the board publishes the result — median absolute
+// percentage error, the share predicted within a factor of two, rank
+// correlation, and the residual spread that becomes each row's implied-value
+// interval. The interval, not the point estimate, is the honest number.
+//
+//   slope        = pooled within-category d(log mcap)/d(log TVL)  (~0.67 here)
+//   multiple_ref = category multiple at $100M TVL, intercept shrunk n/(n+3)
+//   multiple     = multiple_ref x (TVL / $100M)^(slope - 1)
 //   growth       = clamp(change_7d, -60, 120) per cent
 //   growthMult   = 1 + (growth / 100) x 0.5, rounded to 4 decimals
 //   maturity     = 0.6 + min(age_days, 1095) / 1095 x 0.4   (age unknown: 365), rounded to 4 decimals
@@ -26,8 +39,10 @@
 //                  so the dashboard's shown working reproduces the stored value exactly
 //
 // The dashboard shows the working for every row: the multiple, how many live
-// protocols set it, and the three multipliers. An implied value is an estimate
-// from public figures, never a price and never a prediction that a token launches.
+// protocols set it, the three multipliers, the held-out interval around the
+// value, and what farming the row costs over 90 days. An implied value is an
+// estimate from public figures, never a price and never a prediction that a
+// token launches.
 
 /** The snapshot's protocol entry: exactly the ten fields the sealed input carries. */
 export interface SnapshotProtocol {
@@ -78,7 +93,13 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'radar-2';
+export const MODEL_VERSION = 'radar-3';
+
+/** The TVL a category multiple is quoted at; a row's multiple scales from here by size. */
+export const REF_TVL_USD = 100_000_000;
+
+/** Category intercepts shrink toward the global one with weight n/(n+SHRINK_K). */
+export const SHRINK_K = 3;
 
 /** How many live-token protocols the Live token view carries, by market cap. */
 export const LIVE_ROWS = 25;
@@ -110,8 +131,16 @@ export interface BoardRow {
   tier: 'watchlist' | 'early';
   age_days: number | null;
   implied_value_usd: number;
+  /** Held-out interval around the implied value, from leave-one-out residuals. */
+  implied_low_usd: number;
+  implied_high_usd: number;
+  /** Capital one farm position ties up, and the all-in 90-day cost of farming the row. */
+  farm_capital_usd: number;
+  farm_cost_90d_usd: number;
   model: {
     multiple: number;
+    /** The category multiple at the $100M reference TVL, before the size scaling. */
+    multiple_ref: number;
     comp_count: number;
     comp_source: 'category' | 'global';
     confidence: 'high' | 'medium' | 'low';
@@ -145,7 +174,12 @@ export interface RadarRow {
   tier: 'watchlist' | 'early';
   age_days: number | null;
   implied_value_usd: number;
+  implied_low_usd: number;
+  implied_high_usd: number;
+  farm_capital_usd: number;
+  farm_cost_90d_usd: number;
   multiple: number;
+  multiple_ref: number;
   comp_count: number;
   comp_source: 'category' | 'global';
   confidence: 'high' | 'medium' | 'low';
@@ -165,6 +199,33 @@ export interface LiveRow {
   change_7d: number | null;
 }
 
+/** Held-out validation: leave-one-out predictions of the live comparables' own market caps. */
+export interface Validation {
+  method: string;
+  n: number;
+  median_ape: number;
+  within_2x: number;
+  within_3x: number;
+  spearman: number;
+  top_quartile_hit_rate: number;
+  /** Actual/predicted residual factors: a row's interval is implied x [p25, p75]. */
+  residual_p25: number;
+  residual_p50: number;
+  residual_p75: number;
+}
+
+/** The snapshot accounted for: every protocol lands in exactly one bucket. */
+export interface Accounting {
+  total: number;
+  pre_token: number;
+  live_token: number;
+  comparables_used: number;
+  watchlist: number;
+  board_rows: number;
+  early_rows: number;
+  excluded_pre_token: number;
+}
+
 /** Everything the dashboard needs: the board, the live set, the comps, and the model. */
 export interface RadarData {
   as_of: string;
@@ -172,7 +233,12 @@ export interface RadarData {
   floor_usd: number;
   model: ModelConstants;
   model_version: string;
+  /** Pooled within-category d(log mcap)/d(log TVL) slope the multiples scale by. */
+  slope: number;
+  ref_tvl_usd: number;
   global_multiple: number;
+  validation: Validation;
+  accounting: Accounting;
   watchlist_size: number;
   board_size: number;
   early_size: number;
@@ -215,61 +281,97 @@ function medianOf(sorted: number[]): number | null {
   return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
 }
 
-/** Winsorize ratios at the 5th/95th percentile, then take the median; null when empty. */
-function winsorizedMedian(values: number[]): number | null {
-  if (values.length === 0) return null;
-  const sorted = [...values].sort((a, b) => a - b);
-  if (sorted.length >= 4) {
-    const lo = sorted[Math.floor(0.05 * sorted.length)]!;
-    const hi = sorted[Math.ceil(0.95 * sorted.length) - 1]!;
-    const clipped = sorted.map((v) => Math.min(Math.max(v, lo), hi));
-    return medianOf(clipped.sort((a, b) => a - b));
-  }
-  return medianOf(sorted);
+/** A percentile of a sorted array (nearest-rank), or null when it is empty. */
+function percentileOf(sorted: number[], q: number): number | null {
+  if (sorted.length === 0) return null;
+  return sorted[Math.min(sorted.length - 1, Math.max(0, Math.floor(q * sorted.length)))]!;
 }
 
-/** The comparables table: per-category medians and the global median, from live protocols. */
+/** The live-token comparables: non-CEX protocols with a recorded market cap and TVL. */
+export function comparables(snapshot: Snapshot): SnapshotProtocol[] {
+  return snapshot.protocols.filter(
+    (p) => !isPreToken(p) && p.category !== 'CEX' && p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0,
+  );
+}
+
+/**
+ * The comparables table: one pooled log-log slope, a global intercept, and a
+ * shrunk intercept per category. An intercept is log(multiple at REF_TVL_USD)
+ * plus slope x log(REF_TVL_USD), so exp(intercept - slope x log(REF)) is the
+ * category's multiple at the reference size.
+ */
 export interface CompsTable {
-  byCategory: Map<string, { median: number; count: number }>;
-  globalMedian: number;
+  byCategory: Map<string, { intercept: number; count: number }>;
+  globalIntercept: number;
+  slope: number;
   liveCount: number;
 }
 
 export function buildComps(snapshot: Snapshot): CompsTable {
-  const live = snapshot.protocols.filter(
-    (p) => !isPreToken(p) && p.category !== 'CEX' && p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0,
-  );
-  const byCategory = new Map<string, number[]>();
+  const live = comparables(snapshot);
+  const byCategory = new Map<string, SnapshotProtocol[]>();
   for (const p of live) {
     const list = byCategory.get(p.category ?? 'Other') ?? [];
-    list.push(p.mcap_usd! / p.tvl_usd);
+    list.push(p);
     byCategory.set(p.category ?? 'Other', list);
   }
-  const medians = new Map<string, { median: number; count: number }>();
-  for (const [cat, ratios] of byCategory) {
-    const m = winsorizedMedian(ratios);
-    if (m !== null) medians.set(cat, { median: m, count: ratios.length });
+  // Pooled within-category slope of log mcap on log TVL: demean each category
+  // first, so the slope is how size prices inside a category, not which
+  // categories happen to hold the big protocols.
+  let num = 0;
+  let den = 0;
+  for (const list of byCategory.values()) {
+    if (list.length < 2) continue;
+    const xs = list.map((p) => Math.log(p.tvl_usd));
+    const ys = list.map((p) => Math.log(p.mcap_usd!));
+    const mx = xs.reduce((a, b) => a + b, 0) / xs.length;
+    const my = ys.reduce((a, b) => a + b, 0) / ys.length;
+    for (let i = 0; i < list.length; i++) {
+      num += (xs[i]! - mx) * (ys[i]! - my);
+      den += (xs[i]! - mx) ** 2;
+    }
   }
-  const global = winsorizedMedian(live.map((p) => p.mcap_usd! / p.tvl_usd)) ?? 0.25;
-  return { byCategory: medians, globalMedian: global, liveCount: live.length };
+  const slope = den > 0 ? num / den : 1;
+  const interceptOf = (list: SnapshotProtocol[]): number =>
+    list.reduce((s, p) => s + (Math.log(p.mcap_usd!) - slope * Math.log(p.tvl_usd)), 0) / list.length;
+  const globalIntercept = live.length > 0 ? interceptOf(live) : Math.log(0.25) - (slope - 1) * Math.log(REF_TVL_USD);
+  const shrunk = new Map<string, { intercept: number; count: number }>();
+  for (const [cat, list] of byCategory) {
+    const w = list.length / (list.length + SHRINK_K);
+    shrunk.set(cat, { intercept: w * interceptOf(list) + (1 - w) * globalIntercept, count: list.length });
+  }
+  return { byCategory: shrunk, globalIntercept, slope, liveCount: live.length };
 }
 
-/** A row's multiple: its category's median when the category has enough live protocols. */
+/** A category's multiple at the reference TVL, from its (shrunk) intercept. */
+export function multipleAtRef(intercept: number, slope: number): number {
+  // Predicted mcap at REF is exp(intercept + slope x log REF); the multiple is that over REF.
+  return Math.exp(intercept + (slope - 1) * Math.log(REF_TVL_USD));
+}
+
+/**
+ * A row's multiple: its category's multiple at $100M of TVL, scaled by size —
+ * (TVL/$100M)^(slope-1) — because market cap grows slower than TVL. A category
+ * with no comparables at all uses the global intercept.
+ */
 export function multipleFor(
   category: string | null,
+  tvlUsd: number,
   comps: CompsTable,
   model: ModelConstants = MODEL,
-): { multiple: number; compCount: number; source: 'category' | 'global'; confidence: 'high' | 'medium' | 'low' } {
+): { multiple: number; multipleRef: number; compCount: number; source: 'category' | 'global'; confidence: 'high' | 'medium' | 'low' } {
   const entry = category === null ? undefined : comps.byCategory.get(category);
-  if (entry !== undefined && entry.count >= model.min_category_comps) {
-    return {
-      multiple: entry.median,
-      compCount: entry.count,
-      source: 'category',
-      confidence: entry.count >= model.high_confidence_comps ? 'high' : 'medium',
-    };
-  }
-  return { multiple: comps.globalMedian, compCount: entry?.count ?? 0, source: 'global', confidence: 'low' };
+  const intercept = entry !== undefined ? entry.intercept : comps.globalIntercept;
+  const multipleRef = multipleAtRef(intercept, comps.slope);
+  const sizeFactor = tvlUsd > 0 ? (tvlUsd / REF_TVL_USD) ** (comps.slope - 1) : 1;
+  const count = entry?.count ?? 0;
+  return {
+    multiple: multipleRef * sizeFactor,
+    multipleRef,
+    compCount: count,
+    source: entry !== undefined ? 'category' : 'global',
+    confidence: count >= model.high_confidence_comps ? 'high' : count >= model.min_category_comps ? 'medium' : 'low',
+  };
 }
 
 /** The three multipliers and the implied value one protocol gets under `model`. */
@@ -281,6 +383,7 @@ export function impliedValue(
 ): {
   implied: number;
   multiple: number;
+  multipleRef: number;
   compCount: number;
   compSource: 'category' | 'global';
   confidence: 'high' | 'medium' | 'low';
@@ -297,11 +400,12 @@ export function impliedValue(
   const growthMult = round4(1 + (growthPct / 100) * model.growth_weight);
   const ageForModel = age ?? model.unknown_age_days;
   const maturityMult = round4(model.maturity_floor + (Math.min(Math.max(ageForModel, 0), model.maturity_days) / model.maturity_days) * model.maturity_range);
-  const { multiple: rawMultiple, compCount, source, confidence } = multipleFor(protocol.category, comps, model);
+  const { multiple: rawMultiple, multipleRef: rawRef, compCount, source, confidence } = multipleFor(protocol.category, protocol.tvl_usd, comps, model);
   const multiple = round4(rawMultiple);
+  const multipleRef = round4(rawRef);
   const base = protocol.tvl_usd * multiple;
   const implied = Math.max(1, Math.round(base * growthMult * maturityMult));
-  return { implied, multiple, compCount, compSource: source, confidence, growthPct, growthMult, maturityMult, age };
+  return { implied, multiple, multipleRef, compCount, compSource: source, confidence, growthPct, growthMult, maturityMult, age };
 }
 
 /** DefiLlama's version-marker rule: a name ending in a release is a pool of another protocol. */
@@ -344,6 +448,7 @@ function bySlug(protocols: SnapshotProtocol[]): Map<string, SnapshotProtocol> {
 /** The protocols the board ranks, strongest first, with ranks 1..n. */
 export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): BoardRow[] {
   const comps = buildComps(snapshot);
+  const { intervalFor } = backtest(snapshot, model);
   const index = bySlug(snapshot.protocols);
   const chosen = new Map<string, { p: SnapshotProtocol; tier: 'watchlist' | 'early' }>();
   // The watchlist is the floor: every slug it names.
@@ -363,7 +468,10 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     return { p, tier, v };
   });
   scored.sort((a, b) => b.v.implied - a.v.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
-  return scored.map((s, i) => ({
+  return scored.map((s, i) => {
+    const interval = intervalFor(s.p.category);
+    const cost90 = farmCost90(s.p);
+    return {
     rank: i + 1,
     slug: s.p.slug,
     name: s.p.name,
@@ -379,8 +487,13 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     tier: s.tier,
     age_days: s.v.age,
     implied_value_usd: s.v.implied,
+    implied_low_usd: Math.max(1, Math.round(s.v.implied * interval.low)),
+    implied_high_usd: Math.max(1, Math.round(s.v.implied * interval.high)),
+    farm_capital_usd: cost90.capital,
+    farm_cost_90d_usd: cost90.total,
     model: {
       multiple: round4(s.v.multiple),
+      multiple_ref: round4(s.v.multipleRef),
       comp_count: s.v.compCount,
       comp_source: s.v.compSource,
       confidence: s.v.confidence,
@@ -390,7 +503,8 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
       age_days: s.v.age,
     },
     farm_steps: farmSteps(s.p, s.v.age).map(stepText),
-  }));
+    };
+  });
 }
 
 /** A step as one string: its action, then its cost and time, within the gate's 20..600 characters. */
@@ -422,6 +536,18 @@ function holdDaysFor(age: number | null): number {
   return 30;
 }
 
+/**
+ * What farming one row costs over 90 days, all-in: the capital the position
+ * ties up, the first transaction's gas, the setup gas, and one qualifying
+ * action a week for 13 weeks. The same numbers the farm steps quote, summed.
+ */
+export function farmCost90(p: SnapshotProtocol): { capital: number; setupGas: number; weeklyGas: number; total: number } {
+  const capital = capitalFor(p);
+  const setupGas = capital >= 150 ? 8 : 4;
+  const weeklyGas = 2 * 13;
+  return { capital, setupGas, weeklyGas, total: capital + 3 + setupGas + weeklyGas };
+}
+
 /** The category's one action, in the words a farmer can follow. */
 function actionFor(p: SnapshotProtocol, capital: number, chain: string): string {
   const c = (p.category ?? '').toLowerCase();
@@ -440,14 +566,16 @@ function actionFor(p: SnapshotProtocol, capital: number, chain: string): string 
 }
 
 /**
- * A protocol's farm plan: six steps, each an action with a cost and a time. The plan is derived from
+ * A protocol's farm plan: seven steps, each an action with a cost and a time. The plan is derived from
  * the protocol's own record (category, chains, TVL, age), never from a hand-written list of names.
  * Nothing here is a promise that a token launches, and no step ever asks for payment to claim one.
+ * The last step sums the plan: what 90 days of farming this row costs, all-in.
  */
 export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
   const chain = chainOf(p);
   const capital = capitalFor(p);
   const hold = holdDaysFor(age);
+  const cost90 = farmCost90(p);
   return [
     {
       text: `Open a fresh wallet that holds only the funds you plan to farm, and store its seed phrase offline, never in a screenshot or a chat.`,
@@ -479,7 +607,101 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
       cost: 'nothing but the log',
       time: '5 minutes',
     },
+    {
+      text: `Budget the whole plan before you start: $${cost90.total} all-in for 90 days on ${p.name} — $${cost90.capital} of capital in the position, about $${3 + cost90.setupGas} of setup gas, and about $${cost90.weeklyGas} of weekly-action gas. If that total is more than the row is worth to you, skip it and farm a cheaper row.`,
+      cost: `$${cost90.total} over 90 days, $${cost90.capital} of it recoverable capital`,
+      time: '90 days, start to finish',
+    },
   ];
+}
+
+/** Ranks 0..n-1 of a numeric array, smallest first; ties keep input order. */
+function ranksOf(values: number[]): number[] {
+  const order = values.map((_, i) => i).sort((a, b) => values[a]! - values[b]! || a - b);
+  const ranks = new Array<number>(values.length);
+  order.forEach((idx, rank) => {
+    ranks[idx] = rank;
+  });
+  return ranks;
+}
+
+/**
+ * Held-out validation of the whole formula: each live comparable's market cap
+ * is predicted by the model fitted on the snapshot without it
+ * (leave-one-out), so no protocol grades its own homework. Also returns the
+ * residual factors behind each row's interval: the 25th/75th percentile of
+ * actual/predicted, per category where a category has eight or more
+ * comparables, else the global spread.
+ */
+export function backtest(
+  snapshot: Snapshot,
+  model: ModelConstants = MODEL,
+): { validation: Validation; intervalFor: (category: string | null) => { low: number; high: number } } {
+  const comps = comparables(snapshot);
+  const predicted: number[] = [];
+  const actual: number[] = [];
+  const residuals: { category: string; factor: number }[] = [];
+  for (const held of comps) {
+    const rest: Snapshot = { ...snapshot, protocols: snapshot.protocols.filter((p) => p !== held) };
+    const v = impliedValue(held, snapshot.as_of, buildComps(rest), model);
+    predicted.push(v.implied);
+    actual.push(held.mcap_usd!);
+    residuals.push({ category: held.category ?? 'Other', factor: held.mcap_usd! / v.implied });
+  }
+  const n = comps.length;
+  const apes = predicted.map((pred, i) => Math.abs(pred - actual[i]!) / actual[i]!).sort((a, b) => a - b);
+  const within = (f: number): number =>
+    n === 0 ? 0 : predicted.filter((pred, i) => pred / actual[i]! >= 1 / f && pred / actual[i]! <= f).length / n;
+  const rp = ranksOf(predicted);
+  const ra = ranksOf(actual);
+  const d2 = rp.reduce((s, r, i) => s + (r - ra[i]!) ** 2, 0);
+  const spearman = n > 1 ? 1 - (6 * d2) / (n * (n * n - 1)) : 0;
+  const k = Math.floor(n / 4);
+  const topPred = new Set(predicted.map((_, i) => i).sort((a, b) => predicted[b]! - predicted[a]!).slice(0, k));
+  const topActual = new Set(actual.map((_, i) => i).sort((a, b) => actual[b]! - actual[a]!).slice(0, k));
+  const factors = residuals.map((r) => r.factor).sort((a, b) => a - b);
+  const validation: Validation = {
+    method: 'leave-one-out on live-token comparables: each market cap predicted by the formula fitted without it',
+    n,
+    median_ape: round4(medianOf(apes) ?? 0),
+    within_2x: round4(within(2)),
+    within_3x: round4(within(3)),
+    spearman: round4(spearman),
+    top_quartile_hit_rate: round4(k === 0 ? 0 : [...topPred].filter((i) => topActual.has(i)).length / k),
+    residual_p25: round4(percentileOf(factors, 0.25) ?? 1),
+    residual_p50: round4(percentileOf(factors, 0.5) ?? 1),
+    residual_p75: round4(percentileOf(factors, 0.75) ?? 1),
+  };
+  const byCategory = new Map<string, number[]>();
+  for (const r of residuals) {
+    const list = byCategory.get(r.category) ?? [];
+    list.push(r.factor);
+    byCategory.set(r.category, list);
+  }
+  const intervalFor = (category: string | null): { low: number; high: number } => {
+    const list = category === null ? undefined : byCategory.get(category);
+    if (list !== undefined && list.length >= 8) {
+      const sorted = [...list].sort((a, b) => a - b);
+      return { low: percentileOf(sorted, 0.25) ?? validation.residual_p25, high: percentileOf(sorted, 0.75) ?? validation.residual_p75 };
+    }
+    return { low: validation.residual_p25, high: validation.residual_p75 };
+  };
+  return { validation, intervalFor };
+}
+
+/** Every protocol in the snapshot, accounted for in exactly one bucket. */
+export function accounting(snapshot: Snapshot, board: BoardRow[]): Accounting {
+  const pre = snapshot.protocols.filter(isPreToken);
+  return {
+    total: snapshot.protocols.length,
+    pre_token: pre.length,
+    live_token: snapshot.protocols.length - pre.length,
+    comparables_used: comparables(snapshot).length,
+    watchlist: snapshot.watchlist.length,
+    board_rows: board.length,
+    early_rows: board.filter((r) => r.tier === 'early').length,
+    excluded_pre_token: pre.filter((p) => !isRankable(p)).length,
+  };
 }
 
 /** The live-token protocols, by market cap, for the dashboard's Live token view. */
@@ -524,7 +746,12 @@ export function radarRow(row: BoardRow): RadarRow {
     tier: row.tier,
     age_days: row.age_days,
     implied_value_usd: row.implied_value_usd,
+    implied_low_usd: row.implied_low_usd,
+    implied_high_usd: row.implied_high_usd,
+    farm_capital_usd: row.farm_capital_usd,
+    farm_cost_90d_usd: row.farm_cost_90d_usd,
     multiple: row.model.multiple,
+    multiple_ref: row.model.multiple_ref,
     comp_count: row.model.comp_count,
     comp_source: row.model.comp_source,
     confidence: row.model.confidence,
@@ -550,7 +777,11 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     floor_usd: snapshot.floor_usd,
     model,
     model_version: MODEL_VERSION,
-    global_multiple: round4(comps.globalMedian),
+    slope: round4(comps.slope),
+    ref_tvl_usd: REF_TVL_USD,
+    global_multiple: round4(multipleAtRef(comps.globalIntercept, comps.slope)),
+    validation: backtest(snapshot, model).validation,
+    accounting: accounting(snapshot, board),
     watchlist_size: snapshot.watchlist.length,
     board_size: board.length,
     early_size: early,

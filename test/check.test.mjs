@@ -51,7 +51,7 @@ check('board gate: no issue', boardIssue(board, snapshot) === null, boardIssue(b
 check('ranks are exactly 1..N', board.every((r, i) => r.rank === i + 1));
 check('implied values do not rise with rank', board.every((r, i) => i === 0 || r.implied_value_usd <= board[i - 1].implied_value_usd));
 check('implied values are not all equal', board[0].implied_value_usd !== board[board.length - 1].implied_value_usd);
-check('every row has 6 farm steps', board.every((r) => r.farm_steps.length === 6));
+check('every row has 7 farm steps', board.every((r) => r.farm_steps.length === 7));
 check('every farm step is 20..600 chars', board.every((r) => r.farm_steps.every((s) => s.length >= 20 && s.length <= 600)));
 check('every row has a positive whole implied value', board.every((r) => Number.isSafeInteger(r.implied_value_usd) && r.implied_value_usd > 0));
 
@@ -63,8 +63,24 @@ for (const idx of [0, 50, 120, board.length - 1]) {
 }
 const top = board[0];
 check('top row is Steakhouse Financial', top.slug === 'steakhouse-financial', top.slug);
-check('top implied value is $2.75B-scale (Steakhouse TVL x Lending-ish multiple)', top.implied_value_usd > 100_000_000 && top.implied_value_usd < 1_000_000_000, String(top.implied_value_usd));
-check('global multiple is 0.246', round4(radar.global_multiple) === 0.246, String(radar.global_multiple));
+check('top implied value is $218M-scale (size-aware multiple)', top.implied_value_usd > 100_000_000 && top.implied_value_usd < 1_000_000_000, String(top.implied_value_usd));
+check('global multiple at $100M is 0.173', round4(radar.global_multiple) === 0.1729, String(radar.global_multiple));
+check('pooled slope is about 0.67', Math.abs(radar.slope - 0.6739) < 0.001, String(radar.slope));
+check('model version is radar-3', radar.model_version === 'radar-3', radar.model_version);
+
+// Held-out validation and accounting: the numbers the dashboard publishes.
+const V = radar.validation;
+check('validation is leave-one-out on 119 comparables', V.n === 119, String(V.n));
+check('validation median APE about 84%', Math.abs(V.median_ape - 0.8383) < 0.01, String(V.median_ape));
+check('validation within-2x about 33%', Math.abs(V.within_2x - 0.3277) < 0.01, String(V.within_2x));
+check('validation spearman about 0.36', Math.abs(V.spearman - 0.3644) < 0.01, String(V.spearman));
+check('residual spread brackets 1', V.residual_p25 < 1 && V.residual_p75 > 1, `${V.residual_p25}..${V.residual_p75}`);
+const A = radar.accounting;
+check('accounting: 758 = 342 pre-token + 416 live', A.total === 758 && A.pre_token === 342 && A.live_token === 416, JSON.stringify(A));
+check('accounting: board 178 = 40 watchlist + 138 early', A.board_rows === 178 && A.watchlist === 40 && A.early_rows === 138);
+check('every row interval brackets its implied value', board.every((r) => r.implied_low_usd <= r.implied_value_usd && r.implied_high_usd >= r.implied_value_usd));
+check('every row prices its 90-day farm', board.every((r) => r.farm_cost_90d_usd > r.farm_capital_usd && r.farm_capital_usd >= 50));
+check('farm plan last step sums the 90-day cost', board.every((r) => r.farm_steps[6].includes(`$${r.farm_cost_90d_usd} all-in`)));
 check('live set aside: 25 rows', radar.live.length === 25);
 check('live rows are all tokenised', radar.live.every((p) => p.mcap_usd !== null && p.mcap_usd > 0));
 

@@ -52,29 +52,49 @@
   };
 
   // ---- header, lede, fact cards --------------------------------------------
-  var watch = R.rows.filter(function (r) { return r.tier === 'watchlist'; });
-  var early = R.rows.filter(function (r) { return r.tier === 'early'; });
   var topTotal = R.rows.reduce(function (s, r) { return s + r.implied_value_usd; }, 0);
   var src = (R.source.match(/:\/\/([^/\s,]+)/) || ['', 'defillama'])[1];
   el('meta').innerHTML =
     'snapshot <b>' + esc(R.as_of) + '</b> · ' + esc(src) + '<br>' +
     'floor <b>' + money(R.floor_usd) + '</b> TVL · model <b>' + esc(R.model_version) + '</b><br>' +
     '<b>' + R.watchlist_size + '</b> watchlist · <b>' + R.board_size + '</b> rows scored';
+  var A = R.accounting;
+  var V = R.validation;
   el('lede-text').textContent =
-    'Of ' + R.watchlist_size + ' protocols on the watchlist, ' + watch.length + ' record no token yet, and ' +
-    early.length + ' more pre-token protocols sit above the ' + money(R.floor_usd) + ' TVL floor. ' +
-    'The board ranks all ' + R.board_size + ' by implied launch value — ' + money(topTotal) + ' in total — ' +
-    'using each category\'s own market-cap-to-TVL ratio. The top name alone is worth an estimated ' +
-    money(R.rows[0].implied_value_usd) + '.';
+    'All ' + A.total + ' protocols in the snapshot, accounted for: ' + A.live_token + ' already record a token, ' +
+    A.pre_token + ' record none — and of those, ' + A.excluded_pre_token + ' are wrapped, staked, bridge or ' +
+    'exchange products of a token that already trades, so they cannot launch. The board ranks the other ' +
+    A.board_rows + ' (' + A.watchlist + ' watchlist + ' + A.early_rows + ' early) by implied launch value — ' +
+    money(topTotal) + ' in total — priced off the ' + A.comparables_used + ' live-token comparables with a ' +
+    'size-aware multiple, and validated held-out on those same comparables. The top name alone is worth an ' +
+    'estimated ' + money(R.rows[0].implied_value_usd) + ', with a held-out range of ' +
+    money(R.rows[0].implied_low_usd) + '–' + money(R.rows[0].implied_high_usd) + '.';
   el('fact-cards').innerHTML = [
-    { k: 'Watchlist, no token', v: watch.length + ' / ' + R.watchlist_size, d: 'the core of the radar' },
-    { k: 'Top implied value', v: money(R.rows[0].implied_value_usd), d: R.rows[0].name + ' · ' + (R.rows[0].category || 'uncategorised') },
-    { k: 'Board total, implied', v: money(topTotal), d: R.board_size + ' pre-token protocols' },
-    { k: 'Live-token set aside', v: String(R.live_size), d: 'comparables, not candidates' },
+    { k: 'Snapshot accounted', v: A.total + ' protocols', d: A.pre_token + ' pre-token · ' + A.live_token + ' live-token' },
+    { k: 'Board ranked', v: A.board_rows + ' rows', d: A.watchlist + ' watchlist + ' + A.early_rows + ' early · ' + A.excluded_pre_token + ' excluded' },
+    { k: 'Held-out accuracy', v: Math.round(V.within_2x * 100) + '% within 2×', d: 'leave-one-out on ' + V.n + ' live comparables' },
+    { k: 'Top implied value', v: money(R.rows[0].implied_value_usd), d: R.rows[0].name + ' · range ' + money(R.rows[0].implied_low_usd) + '–' + money(R.rows[0].implied_high_usd) },
   ].map(function (c) {
     return '<div class="card"><div class="k">' + esc(c.k) + '</div><div class="v">' + esc(c.v) + '</div><div class="d">' + esc(c.d) + '</div></div>';
   }).join('');
   el('method-asof').textContent = R.as_of;
+  el('method-slope').textContent = R.slope.toFixed(2);
+  el('validation-text').textContent =
+    'The formula is graded on protocols whose answer is already known: each of the ' + V.n +
+    ' live-token comparables is predicted by the model fitted without it (leave-one-out), so no ' +
+    'protocol grades its own homework. Half the predictions land within ' + Math.round(V.median_ape * 100) +
+    '% of the real market cap, ' + Math.round(V.within_2x * 100) + '% within a factor of two, and the ' +
+    'ranking correlates with the real one at Spearman ' + V.spearman.toFixed(2) + '. That residual spread ' +
+    'is published, not hidden: every row carries the range its value would have needed to cover the ' +
+    'middle half of held-out outcomes (×' + V.residual_p25.toFixed(2) + ' to ×' + V.residual_p75.toFixed(2) + ').';
+  el('validation-cards').innerHTML = [
+    { k: 'Held-out n', v: String(V.n), d: 'live comparables, leave-one-out' },
+    { k: 'Median error', v: Math.round(V.median_ape * 100) + '%', d: 'median absolute % error' },
+    { k: 'Within 2× / 3×', v: Math.round(V.within_2x * 100) + '% / ' + Math.round(V.within_3x * 100) + '%', d: 'of held-out market caps' },
+    { k: 'Rank correlation', v: V.spearman.toFixed(2), d: 'Spearman, predicted vs real' },
+  ].map(function (c) {
+    return '<div class="card"><div class="k">' + esc(c.k) + '</div><div class="v">' + esc(c.v) + '</div><div class="d">' + esc(c.d) + '</div></div>';
+  }).join('');
 
   // ---- top 5 strip -----------------------------------------------------------
   el('top5').innerHTML = R.rows.slice(0, 5).map(function (r) {
@@ -121,7 +141,7 @@
     el('count').textContent = rows.length + ' of ' + R.board_size + ' rows';
     el('empty').hidden = rows.length > 0;
     el('board-body').innerHTML = rows.map(function (r) {
-      var ch = r.chains.slice(0, 2).join(', ') + (r.chains.length > 2 ? ' +' + (r.chains.length - 2) : '');
+      var ch = r.chains.slice(0, 1).join(', ') + (r.chains.length > 1 ? ' +' + (r.chains.length - 1) : '');
       var comps = r.comp_count + ' comp' + (r.comp_count === 1 ? '' : 's');
       return '<tr data-slug="' + esc(r.slug) + '">' +
         '<td class="num">' + r.rank + '</td>' +
@@ -133,7 +153,9 @@
         '<td class="num">' + r.multiple.toFixed(3) + '×</td>' +
         '<td><span class="pill ' + confClass(r.confidence) + '">' + r.confidence + ' · ' + comps + '</span></td>' +
         '<td><span class="pill' + (r.tier === 'watchlist' ? ' watch' : '') + '">' + r.tier + '</span></td>' +
-        '<td class="num"><b>' + money(r.implied_value_usd) + '</b></td></tr>';
+        '<td class="num">$' + r.farm_cost_90d_usd + '</td>' +
+        '<td class="num"><b>' + money(r.implied_value_usd) + '</b><small class="slug">' +
+        money(r.implied_low_usd) + '–' + money(r.implied_high_usd) + '</small></td></tr>';
     }).join('');
   }
   el('live-body').innerHTML = R.live.map(function (p) {
@@ -158,17 +180,24 @@
       '<span class="pill ' + confClass(r.confidence) + '">' + r.confidence + ' confidence · ' + r.comp_count + ' comparable' + (r.comp_count === 1 ? '' : 's') + '</span></p>' +
       '<div class="kv">' +
       '<div><div class="k">Implied value</div><div class="v">' + money(r.implied_value_usd) + '</div></div>' +
+      '<div><div class="k">Held-out range</div><div class="v">' + money(r.implied_low_usd) + '–' + money(r.implied_high_usd) + '</div></div>' +
       '<div><div class="k">TVL</div><div class="v">' + money(r.tvl_usd) + '</div></div>' +
       '<div><div class="k">Multiple</div><div class="v">' + r.multiple.toFixed(3) + '×</div></div>' +
+      '<div><div class="k">90-day farm cost</div><div class="v">$' + r.farm_cost_90d_usd + '</div></div>' +
+      '<div><div class="k">Capital tied up</div><div class="v">$' + r.farm_capital_usd + '</div></div>' +
       '<div><div class="k">7-day change</div><div class="v">' + pct(r.change_7d) + '</div></div>' +
       '<div><div class="k">Age</div><div class="v">' + ageLabel(r.age_days) + '</div></div>' +
       '<div><div class="k">Chains</div><div class="v" style="font-size:13px">' + esc(r.chains.join(', ') || '—') + '</div></div>' +
       '</div>' +
       '<h3>How the number is built</h3><p>' + money(r.tvl_usd) + ' TVL × ' + r.multiple.toFixed(3) + '× ' +
-      (r.comp_source === 'category' ? 'category median' : 'global median') + ' × ' + r.growth_multiplier.toFixed(3) +
+      'multiple × ' + r.growth_multiplier.toFixed(3) +
       ' growth × ' + r.maturity_multiplier.toFixed(3) + ' maturity = <b>' + money(r.implied_value_usd) + '</b>. ' +
-      'The multiple comes from ' + r.comp_count + ' live-token ' + esc(r.category || 'Other') + ' protocol' + (r.comp_count === 1 ? '' : 's') + '. ' +
-      (r.comp_source === 'global' ? 'Too few category comparables, so the global median stands in — treat this row as a rough estimate.' : '') +
+      'The multiple is the ' + esc(r.category || 'Other') + ' multiple at $100M of TVL (' + r.multiple_ref.toFixed(3) +
+      '×, from ' + r.comp_count + ' live-token comparable' + (r.comp_count === 1 ? '' : 's') +
+      (r.comp_source === 'global' ? ', none in this category so the global multiple stands in' : ', shrunk toward the global multiple') +
+      '), scaled down for size because market cap grows slower than TVL (slope ' + R.slope.toFixed(2) + '). ' +
+      'Held out, this formula predicted live market caps within a factor of two ' + Math.round(R.validation.within_2x * 100) +
+      '% of the time; the range above is that residual spread applied to this row.' +
       '</p>' +
       (comps.length ? '<h3>Comparables — ' + esc(r.category || 'Other') + '</h3><table><thead><tr><th>Protocol</th><th class="num">TVL</th><th class="num">Market cap</th><th class="num">Mcap / TVL</th></tr></thead><tbody>' +
         comps.map(function (c) {
